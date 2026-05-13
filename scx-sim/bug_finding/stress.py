@@ -531,7 +531,13 @@ def build_base_cmd(config: TestConfig) -> list[str]:
     watchdog = config.sim_params.watchdog_timeout or WATCHDOG_TIMEOUT
     cmd = [
         str(SCXSIM),
-        "simulate",
+        # NB: scxsim's simulation subcommand is `run` on simulator.v6 (the
+        # vm-run integration that landed in v6 added a SIBLING `vm-run`
+        # subcommand and kept `run` for in-process simulation). The
+        # vm-run-refactor WIP renamed it to `simulate` ahead of an
+        # alternate plan that did not land — undo that rename here so
+        # stress.py invokes the correct subcommand on v6.
+        "run",
         str(config.workload),
         "-s", config.scheduler,
         "-c", str(config.cpus),
