@@ -52,8 +52,19 @@ DEFAULT_CPU_COUNTS = [1, 2, 4, 8]
 HIGH_CPU_COUNTS = [16, 32, 64, 128]
 CPU_COUNTS = DEFAULT_CPU_COUNTS.copy()
 INTERLEAVE_MODES = [
-    "off", "cooperative", "preemptive", "native-concurrent", "e9patch",
+    "off", "cooperative", "preemptive", "e9patch",
 ]
+# NOTE: scxsim's `--native-concurrent` flag exists in the CLI but is
+# currently a Phase-2 placeholder. Its backend in
+# crates/scx_simulator/src/unsafe_impl/backend/native.rs is entirely
+# `#[allow(dead_code)] // Callers temporarily removed during dispatch
+# refactor`, the `clock_window_check` hook in kfuncs.rs is an empty stub,
+# and `state.native_concurrent` has no read sites. The flag's only
+# effective behavior today is `scenario.interleave = true`, identical to
+# plain `--interleave` (cooperative). Re-add `"native-concurrent"` (and
+# `--window-ns` randomization) once the dispatch refactor lands and the
+# orchestrator + clock_window_check are wired up. See closed audit
+# `review-stress-py-native-concurrent-and-e9-timeslice-units`.
 
 
 def get_available_workloads() -> list[Path]:
@@ -75,7 +86,6 @@ PHASE_PATTERNS = ["run_only", "run_sleep", "run_sleep_wake", "mixed"]
 # Randomized simulator parameter choices
 RBC_NS_CHOICES = [0, 5, 10, 50]
 WATCHDOG_CHOICES = ["2s", "5s", "30s"]
-WINDOW_NS_CHOICES = [1_000, 10_000, 100_000, 1_000_000, 10_000_000]
 TIMESLICE_CHOICES = [(300, 800), (300, 1500), (500, 2000), (1000, 5000)]
 
 # Temporary directory for generated workloads (cleaned up at exit)
@@ -381,7 +391,6 @@ class SimParams:
     watchdog_timeout: Optional[str] = None  # --watchdog-timeout override
     no_noise: bool = False  # --no-noise
     no_overhead: bool = False  # --no-overhead
-    window_ns: Optional[int] = None  # --window-ns for native-concurrent
     timeslice_min: Optional[int] = None  # --timeslice-min for preemptive
     timeslice_max: Optional[int] = None  # --timeslice-max for preemptive
 
@@ -405,8 +414,6 @@ class TestConfig:
         prefix = "rand/" if self.is_random_workload else ""
         param_tags: list[str] = []
         params = self.sim_params
-        if params.window_ns is not None:
-            param_tags.append(f"w{params.window_ns}")
         if params.timeslice_min is not None and params.timeslice_max is not None:
             param_tags.append(f"ts{params.timeslice_min}-{params.timeslice_max}")
         mode = self.interleave_mode
@@ -457,8 +464,6 @@ class Finding:
             lines.append("Noise: disabled")
         if params.no_overhead:
             lines.append("Overhead: disabled")
-        if params.window_ns is not None:
-            lines.append(f"Native window ns: {params.window_ns}")
         if params.timeslice_min is not None:
             lines.append(f"Timeslice min: {params.timeslice_min}")
         if params.timeslice_max is not None:
@@ -538,8 +543,6 @@ def build_base_cmd(config: TestConfig) -> list[str]:
         cmd.append("--interleave")
     elif config.interleave_mode == "preemptive":
         cmd.append("--preemptive")
-    elif config.interleave_mode == "native-concurrent":
-        cmd.append("--native-concurrent")
     elif config.interleave_mode == "e9patch":
         cmd.extend(["--preemptive", "--preempt-mode", "e9patch"])
 
@@ -551,8 +554,6 @@ def build_base_cmd(config: TestConfig) -> list[str]:
         cmd.append("--no-noise")
     if params.no_overhead:
         cmd.append("--no-overhead")
-    if params.window_ns is not None:
-        cmd.extend(["--window-ns", str(params.window_ns)])
     if params.timeslice_min is not None:
         cmd.extend(["--timeslice-min", str(params.timeslice_min)])
     if params.timeslice_max is not None:
@@ -1141,8 +1142,6 @@ def _random_sim_params(rng: random.Random, mode: str) -> SimParams:
         params.no_noise = True
     if rng.random() < 0.15:
         params.no_overhead = True
-    if mode == "native-concurrent" and rng.random() < 0.8:
-        params.window_ns = rng.choice(WINDOW_NS_CHOICES)
     if mode in ("preemptive", "e9patch") and rng.random() < 0.8:
         params.timeslice_min, params.timeslice_max = rng.choice(
             TIMESLICE_CHOICES
@@ -1333,8 +1332,8 @@ def main() -> int:
         "--random-params",
         action="store_true",
         help="Randomize simulator parameters on both fixed and generated "
-             "workloads: rbc-ns, watchdog timeout, noise, overhead, "
-             "native-concurrent window-ns, and preemptive timeslice min/max. "
+             "workloads: rbc-ns, watchdog timeout, noise, overhead, and "
+             "preemptive timeslice min/max. "
              "This is implied by --random-workloads.",
     )
     parser.add_argument(
@@ -1505,7 +1504,6 @@ def main() -> int:
         print("Random simulator params: enabled")
         print(f"  RBC-ns choices: {RBC_NS_CHOICES}")
         print(f"  Watchdog choices: {WATCHDOG_CHOICES}")
-        print(f"  Native window-ns choices: {WINDOW_NS_CHOICES}")
         print(f"  Preemptive timeslice choices: {TIMESLICE_CHOICES}")
     print(f"Interleave modes: {', '.join(modes)}")
     print(f"Watchdog: {WATCHDOG_TIMEOUT}, sim duration: {SIM_DURATION}")
