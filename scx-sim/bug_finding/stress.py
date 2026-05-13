@@ -86,7 +86,27 @@ PHASE_PATTERNS = ["run_only", "run_sleep", "run_sleep_wake", "mixed"]
 # Randomized simulator parameter choices
 RBC_NS_CHOICES = [0, 5, 10, 50]
 WATCHDOG_CHOICES = ["2s", "5s", "30s"]
-TIMESLICE_CHOICES = [(300, 800), (300, 1500), (500, 2000), (1000, 5000)]
+# Preemptive-mode timeslice choices (min, max), in PMU events.
+#
+# UNITS: PMU event counts (NOT nanoseconds, NOT microseconds). The default
+# event is RetiredBranchConditional (RBC); switchable to InstructionsRetired
+# via `--break-on insn`. See:
+#   - crates/scx_simulator/src/bin/scxsim/main.rs:333  ("retired conditional
+#     branches")
+#   - crates/scx_simulator/src/safe/scenario.rs:268    ("PMU events")
+#   - crates/scx_simulator/src/unsafe_impl/backend/pmu.rs:115 (consumer)
+#
+# Lower-bound floor: ~200 RBCs. Below this, livelock with complex
+# schedulers like LAVD (longest structop_rbc up to 2026) per main.rs:339.
+# PMU skid (~30-100 branches) means actual fire is timeslice + skid after
+# re-arm.
+#
+# These tiers are biased toward fine-grained interleaving for revealing
+# intra-structop CAS-window race classes (e.g. cgroup_bw cbw_backlog_stat
+# CAS — single-digit RBC race window). The (1000, 5000) tier from the
+# original randomization was DROPPED — too coarse to fire mid-structop on
+# most schedulers, so it mostly devolved to cooperative-only behavior.
+TIMESLICE_CHOICES = [(200, 400), (300, 600), (300, 1000), (500, 2000)]
 
 # Temporary directory for generated workloads (cleaned up at exit)
 _GENERATED_WORKLOADS_DIR: Optional[Path] = None
@@ -391,8 +411,11 @@ class SimParams:
     watchdog_timeout: Optional[str] = None  # --watchdog-timeout override
     no_noise: bool = False  # --no-noise
     no_overhead: bool = False  # --no-overhead
-    timeslice_min: Optional[int] = None  # --timeslice-min for preemptive
-    timeslice_max: Optional[int] = None  # --timeslice-max for preemptive
+    # --timeslice-min / --timeslice-max for preemptive mode. UNITS: PMU
+    # event count (default event = retired conditional branches; switchable
+    # via --break-on insn). NOT time. See TIMESLICE_CHOICES comment above.
+    timeslice_min: Optional[int] = None
+    timeslice_max: Optional[int] = None
 
 
 @dataclass
@@ -415,7 +438,11 @@ class TestConfig:
         param_tags: list[str] = []
         params = self.sim_params
         if params.timeslice_min is not None and params.timeslice_max is not None:
-            param_tags.append(f"ts{params.timeslice_min}-{params.timeslice_max}")
+            # `tsRBC` prefix flags the unit (PMU retired-branch-conditional
+            # events) so log readers don't mistake the values for time.
+            param_tags.append(
+                f"tsRBC{params.timeslice_min}-{params.timeslice_max}"
+            )
         mode = self.interleave_mode
         if param_tags:
             mode = f"{mode}+{','.join(param_tags)}"
@@ -465,9 +492,9 @@ class Finding:
         if params.no_overhead:
             lines.append("Overhead: disabled")
         if params.timeslice_min is not None:
-            lines.append(f"Timeslice min: {params.timeslice_min}")
+            lines.append(f"Timeslice min (RBCs): {params.timeslice_min}")
         if params.timeslice_max is not None:
-            lines.append(f"Timeslice max: {params.timeslice_max}")
+            lines.append(f"Timeslice max (RBCs): {params.timeslice_max}")
         lines.extend([
             "",
             "--- Reproduction command ---",
@@ -1339,7 +1366,8 @@ def main() -> int:
         action="store_true",
         help="Randomize simulator parameters on both fixed and generated "
              "workloads: rbc-ns, watchdog timeout, noise, overhead, and "
-             "preemptive timeslice min/max. "
+             "preemptive timeslice min/max (PMU retired-branch counts; "
+             "see TIMESLICE_CHOICES for unit details). "
              "This is implied by --random-workloads.",
     )
     parser.add_argument(
@@ -1510,7 +1538,9 @@ def main() -> int:
         print("Random simulator params: enabled")
         print(f"  RBC-ns choices: {RBC_NS_CHOICES}")
         print(f"  Watchdog choices: {WATCHDOG_CHOICES}")
-        print(f"  Preemptive timeslice choices: {TIMESLICE_CHOICES}")
+        print(
+            f"  Preemptive timeslice choices (PMU RBCs): {TIMESLICE_CHOICES}"
+        )
     print(f"Interleave modes: {', '.join(modes)}")
     print(f"Watchdog: {WATCHDOG_TIMEOUT}, sim duration: {SIM_DURATION}")
     print(f"Max PMU concurrent: {args.max_pmu}")
